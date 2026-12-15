@@ -1106,6 +1106,83 @@ async def test_sync_engine_dry_run(tmp_path, my_courses_html, course_folder_html
 
 
 @pytest.mark.asyncio
+async def test_sync_preserves_removed_state_when_folder_is_skipped(
+    tmp_path, monkeypatch
+):
+    cfg = AppConfig()
+    cfg.general.sync_directory = tmp_path / "OPAL_Sync"
+    cfg.sync.request_delay_seconds = 0.0
+    db = Database(tmp_path / "skipped_removed.db")
+    course = db.upsert_course(
+        Course(
+            opal_id="123",
+            name="Mathematik",
+            url="https://bildungsportal.sachsen.de/opal/auth/RepositoryEntry/123",
+        )
+    )
+    node = CourseNode(
+        course_id=course.id,
+        node_id="456",
+        title="Kursmaterialien",
+        url="https://bildungsportal.sachsen.de/opal/auth/RepositoryEntry/123/CourseNode/456",
+    )
+    local_path = cfg.general.sync_directory / "Mathematik" / "Kursmaterialien" / "Tutorium" / "old.pdf"
+    local_path.parent.mkdir(parents=True)
+    local_path.write_bytes(b"%PDF-1.7 old copy")
+    db.upsert_file(
+        FileEntry(
+            course_id=course.id,
+            remote_url="https://example.com/old.pdf",
+            remote_path="Kursmaterialien/Tutorium/old.pdf",
+            local_path=str(local_path),
+            filename="old.pdf",
+            extension=".pdf",
+            size_bytes=17,
+        )
+    )
+    assert db.mark_file_removed(course.id, "https://example.com/old.pdf")
+
+    async def fetch_courses(_client):
+        return [course]
+
+    async def fetch_nodes(_client, _course_url, _course_id):
+        return [node]
+
+    async def fetch_files(
+        _client,
+        _node,
+        skipped_folder_paths=None,
+        **_kwargs,
+    ):
+        skipped_folder_paths.add("Kursmaterialien/Tutorium")
+        return []
+
+    monkeypatch.setattr("opal_sync.sync.engine.fetch_my_courses", fetch_courses)
+    monkeypatch.setattr("opal_sync.sync.engine.fetch_course_nodes", fetch_nodes)
+    monkeypatch.setattr("opal_sync.sync.engine.fetch_folder_files", fetch_files)
+
+    mark_present_calls = []
+    original_mark_present = db.mark_file_present
+
+    def tracking_mark_present(course_id, remote_url):
+        mark_present_calls.append((course_id, remote_url))
+        return original_mark_present(course_id, remote_url)
+
+    db.mark_file_present = tracking_mark_present
+
+    async with httpx.AsyncClient() as client:
+        engine = SyncEngine(config=cfg, db=db, client=client)
+        monkeypatch.setattr(engine, "ensure_authenticated", lambda _client: _async_true())
+        summary = await engine.run_sync(course_filter="Mathematik")
+
+    stored = db.get_file(course.id, "https://example.com/old.pdf")
+    assert stored is not None
+    assert mark_present_calls == []
+    assert stored.is_removed
+    assert summary.changes == []
+
+
+@pytest.mark.asyncio
 async def test_sync_preserves_files_when_entire_course_scan_is_empty(
     tmp_path, monkeypatch
 ):

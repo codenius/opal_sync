@@ -797,9 +797,6 @@ class SyncEngine:
                             for path in skipped_folder_paths
                         )
                         if is_in_skipped_folder:
-                            self.db.mark_file_present(
-                                db_course.id, previous_file.remote_url
-                            )
                             continue
 
                         is_in_removed_folder = any(
